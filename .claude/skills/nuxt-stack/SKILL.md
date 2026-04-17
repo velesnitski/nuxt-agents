@@ -1,0 +1,109 @@
+---
+name: nuxt-stack
+description: Nuxt 4 / Vue 3 / TypeScript stack reference – project structure, modules, conventions
+user-invocable: false
+---
+
+# Nuxt Stack Reference
+
+## Framework
+- **Nuxt 4.2** (SPA mode, `ssr: false`)
+- **Vue 3.5** (Composition API, `<script setup lang="ts">` only)
+- **TypeScript 5.9** strict
+- **Bun 1.3** as package manager and script runner
+- **Node 24** runtime
+
+## Key Modules
+- `@nuxtjs/i18n` 10.x – 21 locales, `prefix_except_default`, `langDir: app/locales`
+- `@pinia/nuxt` 3.x – state management
+- `@nuxt/image` – responsive images
+- `vee-validate` + `@vee-validate/zod` + `zod` – form validation
+- `primevue` 4.x – UI components
+- `nuxt-gtag`, `nuxt-yandex-metrika` – analytics
+- `dompurify` – sanitize `v-html` content
+
+## Project Structure
+```
+app/                          -- Nuxt app (srcDir)
+  pages/                      -- file-routed pages (index, login, sign-up, cabinet, payment, order, ...)
+  layouts/                    -- layout shells
+  components/
+    icons/                    -- SVG icon components
+    pages/                    -- page-scoped components
+    partials/                 -- shared page chunks (header, footer, modals)
+    ui/                       -- leaf UI primitives
+  composables/                -- useX.ts helpers (analytics, cookies, currency, domain, environment, links, scrollTo, toast, validation, version, windowSize)
+  stores/                     -- Pinia stores (affiliate, auth, geo, localization, order, platforms, service)
+  middleware/                 -- route middleware
+  plugins/                    -- Nuxt plugins
+  locales/<lang>/index.ts     -- i18n messages (21 locales)
+  utils/                      -- pure helpers
+  assets/styles/              -- global SCSS
+  app.vue / error.vue
+api/                          -- API client layer
+  api-client.ts
+  fetch-instance.ts
+  fetch-data.ts
+  enums.ts
+  types.ts
+  auth/ user/ order/ service/ affiliate/ configuration/
+services/config/              -- analytics, appVersion, locale, redirects resolvers used by nuxt.config
+shared/                       -- types, enums, constants shared across app + api
+  types/ enums/ constants/
+tests/
+  unit/                       -- Vitest (happy-dom)
+  e2e/                        -- Playwright (spec/, fixtures/, setup/, config/, src/)
+docker/                       -- Dockerfile.app, dev/, prod/ compose files
+nginx/                        -- dev + prod nginx configs / Dockerfiles
+docs/
+  adr/                        -- architecture decision records
+  new-order-flow.md           -- example flow doc
+.gitlab-ci.yml                -- pipelines (nginx, app, unit tests, DEV tests, PROD tests)
+nuxt.config.ts
+i18n.config.ts
+vitest.config.ts
+playwright.config.ts
+eslint.config.mjs
+```
+
+## Key Bun Scripts
+```bash
+bun install                      # install deps
+bun run dev                      # dev server (localhost:3000)
+bun run build                    # prod build
+bun run generate                 # static prerender
+bun run preview                  # preview prod build
+bun run lint                     # eslint + prettier check
+bun run lintfix                  # eslint --fix + prettier --write
+bun run type-check               # vue-tsc --noEmit
+bun run test:unit                # Vitest
+bun run test:coverage            # Vitest + v8 coverage
+bun run test                     # Playwright (clean allure-results first)
+bun run debug                    # Playwright Chromium-nl headed
+bun run report                   # open Allure report
+```
+
+## Runtime Config
+Set via env vars prefixed `NUXT_*`, consumed through `useRuntimeConfig().public`. Typical keys:
+- Base / variant domains (`NUXT_BASE_DOMAIN`, plus one per regional variant)
+- API URLs (default + per variant)
+- CDN URL + fallback CDN URL (per variant)
+- `NUXT_VERSION`, `NUXT_UUID`, `NUXT_ENVIRONMENT`
+- Analytics flags (e.g. `NUXT_GTAG_DEBUG`)
+
+Three build variants (`MAIN` / `RU` / `AR`) are selected by the `VERSION` build arg, and an `appVersion` resolver branches `apiUrl` / `cdnUrl` from it. Exact variable names live in `.env.example`; don't hardcode them in agent prompts.
+
+## Critical Nuxt Config Flags
+- `ssr: false` – SPA mode; do not use `useAsyncData` with server-only assumptions
+- `imports.autoImport: false` – import everything explicitly, including `ref`, `computed`, `useRouter`, etc.
+- `components.dirs: []` – components are NOT auto-registered; import where used
+- `compatibilityDate: '2025-02-24'`
+- `postcss-rtlcss` is enabled – use logical CSS properties to stay RTL-safe
+
+## Patterns
+- **Feature-sliced** by concern: `pages/` orchestrates, `components/pages/` holds page-scoped pieces, `ui/` is reusable primitives
+- **API client** – `api/fetch-instance.ts` wraps `$fetch`; domain modules (`api/auth/`, `api/order/`, …) expose typed functions
+- **Stores** are thin – hold state + actions that call API modules; no fetch inside components
+- **Composables** encapsulate cross-cutting concerns (toasts, domain detection, cookies, currency, window size) – prefer over utility files when Vue reactivity is involved
+- **Form validation** – Zod schema + `useForm` from vee-validate; never validate inline in templates
+- **Routing** – always `localePath()` for internal navigation; never hardcode `/en/...`
