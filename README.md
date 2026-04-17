@@ -1,6 +1,6 @@
 # Nuxt Team Agents for Claude Code
 
-A multi-agent system for [Claude Code](https://docs.anthropic.com/en/docs/claude-code) that simulates a Nuxt 4 / Vue 3 frontend team: frontend developer, i18n specialist, QA, and Ops.
+A multi-agent system for [Claude Code](https://docs.anthropic.com/en/docs/claude-code) that simulates a Nuxt 4 / Vue 3 frontend team: frontend developer, i18n specialist, and QA. Deploy is automated (GitLab CI → Watchtower), so there is no ops agent.
 
 ## Scope
 
@@ -13,23 +13,25 @@ Adopting it for a different Nuxt project will require substantive edits to most 
 | Agent | Model | Responsibility |
 |-------|-------|----------------|
 | **Router** | Haiku | Classifies tasks, dispatches to agents, narrates progress |
-| **Frontend Dev** | Opus | Pages, components, composables, Pinia stores, API client |
-| **i18n** | Sonnet | Locale files, translation keys, RTL, pluralization |
+| **Frontend Dev** | Opus | Pages, components, composables, Pinia stores, API client, CI troubleshooting |
+| **i18n** | Sonnet | Locale files (JSON-per-feature), translation keys, RTL, pluralization |
 | **QA** | Haiku | Vitest unit tests + Playwright e2e (smoke / regression / payment) |
-| **Ops** | Sonnet | Docker builds, GitLab CI, container registry, nginx, deploys |
+
+No ops agent – see [ADR 004](docs/adr/004-no-ops-agent-watchtower-autodeploys.md).
 
 ## How It Works
 
 ```
-User → Router → Agent(s) → User Review → Deploy
+User → Router → Agent(s) → User Review → Merge → CI → Watchtower auto-deploy
 ```
 
 The Router classifies your request and picks the right workflow:
 
-- **Complex tasks** (new page, new feature): Frontend Dev → i18n → QA → User review → Ops
-- **Simple tasks** (bug fix, small UI change): Frontend Dev → QA → User review → Ops
+- **Complex tasks** (new page, new feature): Frontend Dev → i18n → QA → User review → merge
+- **Simple tasks** (bug fix, small UI change): Frontend Dev → QA → User review → merge
 - **i18n-only tasks** (translations, RTL fix): i18n → User confirmation
-- **Ops-only tasks** (Docker, CI, nginx): Ops → Verify
+- **CI / build failure**: Frontend Dev (with `docker-workflow` skill) pulls job log, reproduces locally, fixes
+- **Infra touchpoint change** (Dockerfile / nginx / `.gitlab-ci.yml`): Frontend Dev proposes + ADR, user confirms before commit
 - **Investigations** (debug, analysis): routed to the most relevant agent
 
 Each agent produces structured output and stays within its defined scope. Agents explicitly document what they do *not* do, preventing scope creep.
@@ -51,10 +53,9 @@ your-project/
 ├── .claude/
 │   ├── agents/
 │   │   ├── router.md          # task dispatcher
-│   │   ├── frontend-dev.md    # Vue/Nuxt developer
+│   │   ├── frontend-dev.md    # Vue/Nuxt developer + CI troubleshooting
 │   │   ├── i18n.md            # translations
-│   │   ├── qa.md              # Vitest + Playwright
-│   │   └── ops.md             # Docker + GitLab CI
+│   │   └── qa.md              # Vitest + Playwright
 │   └── skills/                         # Agent Skills
 │       ├── work-conventions/SKILL.md
 │       ├── nuxt-stack/SKILL.md
@@ -108,15 +109,15 @@ All three end up in the same place – the Router classifies and chains the righ
 | Skill | Used By | Purpose |
 |-------|---------|---------|
 | `work-conventions` | All agents | Git, husky pre-commit, strict ESLint rules, ADR, sensitive data scan |
-| `nuxt-stack` | Frontend Dev | Nuxt 4 / Vue 3 / TS structure, modules, global middleware + plugin inventory, enums |
+| `nuxt-stack` | Frontend Dev | Nuxt 4 / Vue 3 / TS structure, middleware + plugin inventory, enums, analytics (RU skips gtag) |
 | `vue-components` | Frontend Dev | SFC block order, strict TS-ESLint rules, PrimeVue, SCSS/RTL, forms, `data-test-id` |
 | `pinia-state` | Frontend Dev | Setup stores, actions, cross-store access, testing |
 | `api-client` | Frontend Dev | `fetchInstance` + `apiClient` + per-domain modules + `{response,error}` tuple pattern |
-| `multi-variant-build` | Frontend Dev, Ops | Three-variant build (main/ru/ar) via `NUXT_VERSION` + resolver singletons |
+| `multi-variant-build` | Frontend Dev | Three-variant build (main/ru/ar) via `NUXT_VERSION` + resolver singletons |
+| `docker-workflow` | Frontend Dev | CI stage map, Watchtower auto-deploy, local build reproduction |
 | `testing-strategy` | Frontend Dev, QA | Vitest `environment: 'nuxt'`, `mountSuspended`, real `tests/unit/setup.ts` mocks |
-| `playwright-e2e` | QA | `data-test-id` attribute, Application aggregator, setup project, locale×browser matrix, reporters |
-| `i18n-workflow` | i18n | Key parity, placeholders, plurals, RTL, routing |
-| `docker-workflow` | Ops | Dockerfiles, GitLab CI, container registry, multi-variant builds |
+| `playwright-e2e` | QA | Rich fixture pattern (20+ pre-navigated), mocks on page objects, mail flows, `data-test-id`, locale×browser matrix |
+| `i18n-workflow` | i18n | JSON-per-feature layout, key parity, placeholders, plurals, RTL, routing |
 | `adr-documentation` | All agents | When and how to write ADRs |
 
 ## Tech Stack (as configured)
@@ -138,7 +139,7 @@ All three end up in the same place – the Router classifies and chains the righ
 
 - **Destructive operations** (`rm -rf`, force-push, prod Playwright regressions) require explicit user confirmation
 - **Deploys** require user code review before proceeding
-- **Agents stay in scope** – Frontend Dev won't touch locale files, Ops won't touch app code
+- **Agents stay in scope** – Frontend Dev won't touch locale files, i18n won't touch component code, QA reports but doesn't fix
 - **Rollback plans** are required for all production changes (use the immutable `:$CI_COMMIT_SHORT_SHA` tag, not `:latest`)
 - **No hardcoded credentials or domains** – enforced via code review checklist
 - **Sensitive data scan** – check for leaked tokens, IPs, domains before pushing
@@ -202,7 +203,7 @@ The config is tightly coupled to a specific project (see [ADR 003](docs/adr/003-
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI installed
 - A Nuxt 4 / Vue 3 project (adaptable to Nuxt 3 and Vite SPAs)
 - Bun 1.3+ (or swap for npm/pnpm in the skills)
-- Docker + access to a GitLab instance + container registry (for the default Ops skill)
+- Docker + access to a GitLab instance + container registry (only needed when reproducing failing CI builds locally)
 
 ## License
 

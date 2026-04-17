@@ -145,3 +145,34 @@ Route metadata used:
 - `ApiMethodsEnum` – HTTP verbs
 - `StorageKeysEnum` – localStorage keys (auth token, promo, etc.)
 - `EnvironmentVersionsEnum` – MAIN / RU / AR
+- `AnalyticsEventsEnum`, `AnalyticsCtaNamesEnum` – typed analytics events (see Analytics below)
+
+## Analytics
+
+Two trackers are loaded conditionally per variant by `analyticsResolver.modules` (in `services/config/analytics/`):
+
+| Variant | Gtag (`nuxt-gtag`) | Yandex Metrika (`nuxt-yandex-metrika`) |
+|---|---|---|
+| MAIN | enabled | disabled |
+| AR | enabled (with a variant-specific gtag id) | disabled |
+| RU | **disabled** | **enabled** |
+
+`useAnalytics()` composable (`app/composables/useAnalytics.ts`) wraps gtag event calls. Key rules it enforces:
+
+- **RU variant returns early** – `if (isRu) return` at the top of `sendEvent`. Gtag isn't loaded on RU, so firing events would be a no-op / error. RU users are tracked via Yandex Metrika via its own pipeline
+- All event-sender functions are **throttled** – `throttle(async (...) => ...)` wraps every exported sender
+- Events use typed enums: `AnalyticsEventsEnum.PAYMENT`, `AnalyticsEventsEnum.ORDER_CTA_CLICK`, `AnalyticsEventsEnum.PROMO_APPLY`; CTAs use `AnalyticsCtaNamesEnum`
+- `initMode: 'manual'` on gtag config – the `analytics.client.ts` plugin fires init manually, typically after consent
+
+### Adding a Tracked Event
+
+1. Add the event name to `AnalyticsEventsEnum` in `shared/enums`
+2. Add a sender in `useAnalytics.ts`, wrapped in `throttle`, with an explicit return type (ESLint enforces)
+3. Confirm the RU early-return path is acceptable – if RU needs parallel tracking, add the equivalent Yandex Metrika call inside the same branch
+4. Call the sender from the relevant component or composable
+5. If the event is part of a funnel (payment, signup, promo), coordinate with QA to extend the `@payment` / `@promo` Playwright suites
+
+### Anti-Patterns
+- Calling `gtag('event', ...)` directly from a component – bypasses the RU guard, the throttle, and typed enums
+- Adding a new event without an enum entry – strings-as-events rot silently
+- Assuming RU has gtag events – it doesn't; use Yandex Metrika instead
