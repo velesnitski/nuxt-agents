@@ -182,11 +182,36 @@ ESLint on e2e code enforces `explicit-function-return-type`, `no-floating-promis
 
 ## Locator Priority
 
-1. `page.getByTestId('...')` (resolves to `[data-test-id="..."]`)
+1. `page.getByTestId(SomeLocatorsEnum.SOMETHING)` – value comes from the **same enum** the component uses (see below)
 2. `page.getByRole('button', { name: /.../ })` – a11y-critical
 3. `page.getByLabel(...)` – form fields with visible labels
 
 Never: generated CSS classes, XPath, text matchers on localized strings.
+
+### Locator Enums – Shared Across App and Tests
+
+`data-test-id` values live in enums under `shared/enums/locators/` (e.g. `LoginLocatorsEnum`, `OrderLocatorsEnum`, `CabinetLocatorsEnum`). The same enum is imported by:
+- The Vue component that sets `:data-test-id="LoginLocatorsEnum.EMAIL_INPUT"`
+- The Playwright page object that calls `page.getByTestId(LoginLocatorsEnum.EMAIL_INPUT)`
+
+Why it matters:
+- Renames propagate through TypeScript – no drift between component attribute and test selector
+- Typos are caught at compile time
+- Adding a new interactive element → add the enum entry once, use it on both sides
+
+```ts
+// tests/e2e/src/application/login/LoginPage.ts
+import { LoginLocatorsEnum } from '~~/shared/enums'
+
+export class LoginPage {
+  readonly emailInput = this.page.getByTestId(LoginLocatorsEnum.EMAIL_INPUT)
+  readonly passwordInput = this.page.getByTestId(LoginLocatorsEnum.PASSWORD_INPUT)
+  readonly submitButton = this.page.getByTestId(LoginLocatorsEnum.SUBMIT_BUTTON)
+  // ...
+}
+```
+
+Never hardcode a string in a page object – if the enum entry doesn't exist, add it to `shared/enums/locators/<feature>.ts` first.
 
 ## Tags & CI Jobs
 

@@ -13,7 +13,7 @@ tests/
     setup.ts                       -- global mocks: NuxtLinkLocale, NuxtImg, v-click-outside, ResizeObserver
     components/
       partials/                    -- component tests for partials
-      ui/                          -- component tests for UI primitives
+      ui/                          -- component tests for UI primitives (Input.test.ts, Accordion.test.ts, ...)
     utils/                         -- pure util tests
   e2e/
     config/                        -- Playwright config + test-data constants
@@ -61,33 +61,84 @@ export default defineVitestConfig({
 - `ResizeObserverMock` stubbed onto `globalThis` with `.lastInstance` and `.trigger(entries)` for size-observer-driven components
 - `afterEach` clears all mocks and resets `ResizeObserverMock.lastInstance`
 
-### Mounting a Component
+### File Naming
+
+Unit test files use the **`.test.ts` extension** (Vitest `include` pattern accepts both, but the project convention is `.test.ts` for unit specs). Example: `Input.test.ts`, `Accordion.test.ts`. Playwright specs use `.spec.ts` under `tests/e2e/spec/`.
+
+### Test Block Structure
 
 ```ts
-import { mount } from '@vue/test-utils'
-import { createTestingPinia } from '@pinia/testing'
-import { describe, it, expect, vi } from 'vitest'
-import { MockButton, MockInput } from '../setup'
-import LoginForm from '@/components/partials/LoginForm.vue'
-
-describe('LoginForm', () => {
-  it('emits submit with credentials', async () => {
-    const wrapper = mount(LoginForm, {
-      global: {
-        plugins: [createTestingPinia({ createSpy: vi.fn })],
-        stubs: { Button: MockButton, Input: MockInput },
-        mocks: { $t: (key: string) => key },
-      },
-    })
-    await wrapper.find('[data-test-id="login-email"]').setValue('a@b.c')
-    await wrapper.find('[data-test-id="login-password"]').setValue('password123')
-    await wrapper.find('[data-test-id="login-submit"]').trigger('submit')
-    expect(wrapper.emitted('submit')?.[0]).toEqual([{ email: 'a@b.c', password: 'password123' }])
+describe('ComponentName', () => {
+  describe('Props', () => {
+    test('Should do X when Y prop is set', async () => { /* ... */ })
+  })
+  describe('Emits', () => {
+    test('Should emit update:modelValue when input changes', async () => { /* ... */ })
+  })
+  describe('Interactions', () => {
+    test('Should toggle state on click', async () => { /* ... */ })
+  })
+  describe('Rendering', () => {
+    test('Should render label with matching id', async () => { /* ... */ })
   })
 })
 ```
 
-For components that use `useAsyncData`/`await`-in-setup, use `mountSuspended` from `@nuxt/test-utils/runtime` instead of `mount`.
+Use `test(...)`, not `it(...)` – project consistency. Group by concern (`Props`, `Emits`, `Interactions`, `Rendering`).
+
+### Mounting a Component
+
+Use `mountSuspended` from `@nuxt/test-utils/runtime` – the project convention. It handles the Nuxt context (composables like `useRuntimeConfig`, `#imports`, `#i18n`) automatically, so plain `mount` from `@vue/test-utils` is not needed for most components.
+
+```ts
+import { mountSuspended } from '@nuxt/test-utils/runtime'
+import { describe, test, expect, vi } from 'vitest'
+import Input from '~/components/ui/Input.vue'
+
+const mockedRandomId = 'mocked-id'
+const dataTestId = 'input-test'
+
+vi.mock('~/utils/generate-random-id', () => ({
+  generateRandomId: vi.fn(() => mockedRandomId),
+}))
+
+describe('Input', () => {
+  describe('Props', () => {
+    test('Should use model value', async () => {
+      const modelValue = 'test value'
+      const component = await mountSuspended(Input, {
+        props: { modelValue, dataTestId },
+      })
+      expect(component.get('input').element.value).toBe(modelValue)
+    })
+
+    test('Should show error message', async () => {
+      const errorMessage = 'Test error message'
+      const component = await mountSuspended(Input, {
+        props: { invalid: true, errorMessage, dataTestId },
+      })
+      expect(component.get(`[data-test-id="${dataTestId}-error"]`).text()).toBe(errorMessage)
+    })
+  })
+
+  describe('Emits', () => {
+    test('Should emit update:modelValue as user types', async () => {
+      const component = await mountSuspended(Input, {
+        props: { modelValue: '', dataTestId },
+      })
+      component.get('input').setValue('Test')
+      expect(component.emitted('update:modelValue')?.[0]).toEqual(['Test'])
+    })
+  })
+})
+```
+
+Key points:
+- `mountSuspended` is async – always `await`
+- Pass `attachTo: document.body` when testing visibility / focus / portals
+- `component.get('[data-test-id="..."]')` – prefer the attribute selector with enum-derived values (see `vue-components` skill on locator enums) over raw CSS selectors
+- Mock utility modules with `vi.mock('~/utils/...', () => ({ ... }))` – top of file, before the test block
+- For stores consumed by the component, use `createTestingPinia({ createSpy: vi.fn })` in `global.plugins`
 
 ### What to Unit-Test
 - Pure utils (`app/utils/*`, `shared/*`)
