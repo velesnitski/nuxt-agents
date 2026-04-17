@@ -2,6 +2,8 @@
 
 Multi-agent system for a Nuxt 4 / Vue 3 / TypeScript frontend (Pinia, vee-validate+zod, PrimeVue, @nuxtjs/i18n, Vitest, Playwright, Docker + GitLab CI).
 
+This configuration is project-specific, not a generic template. Skills encode real patterns (API factory with `{response, error}` tuples, three-variant build via resolvers, Vitest `environment: 'nuxt'`, `data-test-id`, strict ESLint rules). See [ADR 003](docs/adr/003-project-specific-not-generic.md).
+
 ## Default Behavior
 
 Always use the `router` agent to handle user tasks. Do not work on tasks directly – dispatch everything via Router. The Router will classify the task and chain the right specialist agents.
@@ -51,12 +53,14 @@ Each task creates `.tasks/YYMMDD-HHMM-slug.md` – agents append their sections 
 
 | Skill | Used by | Purpose |
 |-------|---------|---------|
-| `work-conventions` | all agents | Git, code style, ADR, sensitive data rules |
-| `nuxt-stack` | frontend-dev | Nuxt 4 / Vue 3 / TS project structure, modules, scripts |
-| `vue-components` | frontend-dev | Component conventions, SCSS, RTL, PrimeVue, forms |
+| `work-conventions` | all agents | Git, code style, ADR, sensitive data rules, husky |
+| `nuxt-stack` | frontend-dev | Nuxt 4 / Vue 3 / TS structure, modules, global middleware, plugins, enums |
+| `vue-components` | frontend-dev | SFC block order, strict ESLint rules, PrimeVue, SCSS/RTL, forms, `data-test-id` |
 | `pinia-state` | frontend-dev | Store patterns, setup syntax, testing |
-| `testing-strategy` | frontend-dev, qa | Vitest + Playwright conventions, coverage |
-| `playwright-e2e` | qa | Page objects, fixtures, auth reuse, tags, locators |
+| `api-client` | frontend-dev | `fetchInstance` + `apiClient` + per-domain modules + `{response,error}` tuples |
+| `multi-variant-build` | frontend-dev, ops | Three-variant (main/ru/ar) resolver pattern, `NUXT_VERSION` switch |
+| `testing-strategy` | frontend-dev, qa | Vitest `environment: 'nuxt'`, `mountSuspended`, real setup mocks |
+| `playwright-e2e` | qa | `data-test-id`, locale×browser matrix, setup project, Application aggregator, reporters |
 | `i18n-workflow` | i18n | 21-locale parity, placeholders, plurals, RTL |
 | `docker-workflow` | ops | Dockerfiles, GitLab CI stages, container registry pushes, multi-variant builds |
 | `adr-documentation` | all agents | When and how to write ADRs |
@@ -65,11 +69,6 @@ Each task creates `.tasks/YYMMDD-HHMM-slug.md` – agents append their sections 
 
 Three production app images are built from `main`: `MAIN` (English), `RU` (Russian), `AR` (Arabic), each with a matching nginx image. Dev variants build from `dev`. See `skills/docker-workflow` for details.
 
-## Customization
+## Adapting to a different project
 
-To adapt for a different Nuxt project:
-1. Update `skills/nuxt-stack/SKILL.md` with your runtime config keys, modules, and dir layout
-2. Update `skills/i18n-workflow/SKILL.md` with your locale list (the default is 21 locales)
-3. Update `skills/docker-workflow/SKILL.md` with your Dockerfile paths, image names, and CI stages
-4. Update `skills/playwright-e2e/SKILL.md` with your project matrix and tag conventions
-5. Remove or rename agents if your team topology differs (e.g. drop `i18n` for single-locale apps)
+Because this config is tightly coupled (see ADR 003), adoption elsewhere requires substantive editing – see the README's "Using this as a starting point for your own Nuxt project" section. Do not expect drop-in reuse.

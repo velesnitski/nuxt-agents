@@ -1,6 +1,6 @@
 ---
 name: playwright-e2e
-description: Playwright conventions – page objects, fixtures, auth reuse, tags, locators
+description: Playwright conventions – Application aggregator, setup project, locale matrix, data-test-id, reporters
 user-invocable: false
 ---
 
@@ -10,21 +10,103 @@ user-invocable: false
 
 ```
 tests/e2e/
-  config/          -- project configs (locale, viewport, baseURL overrides)
-  fixtures/        -- typed test data, user accounts, card mocks
+  config/            -- config.ts: base URLs, storage-state paths, test accounts
+  fixtures/
+    index.ts         -- typed test fixture: extends base test with app + api + contexts
   setup/
-    auth.setup.ts  -- logs in once, saves storage state per locale
-    global-setup.ts
-  spec/            -- one file per feature / flow (login.spec.ts, payment.spec.ts, ...)
+    login.setup.ts   -- logs in free/premium/new users, writes storageState per role + locale
+  spec/              -- *.spec.ts, one file per feature (login, order, payment, ...)
   src/
-    pages/         -- page objects (LoginPage, CabinetPage, PaymentPage)
-    helpers/       -- small test-only utilities
+    api/             -- API helpers for test setup (createNewUser, resetAccount)
+    application/     -- Application class aggregating page objects (orderPage, cabinetPage, ...)
+    data/            -- locale-keyed constants (email subjects, expected messages)
+    enums/           -- test-only enums
+    helpers/         -- FakerHelper, cloneState, locale helpers
+    models/          -- shared types
+    reporter/
+      slack-reporter -- custom reporter that posts per-project summary to Slack when SLACK=true
+    services/        -- MailService (IMAP reader for magic-link flows)
+    types/
+  tsconfig.json
 ```
 
-## Page Object Pattern
+## Config Highlights
 
 ```ts
-// tests/e2e/src/pages/LoginPage.ts
+// playwright.config.ts (reference)
+export default defineConfig({
+  testDir: './tests/e2e/spec',
+  testMatch: '/*.spec.ts',
+  expect: { timeout: 10000 },
+  fullyParallel: false,
+  retries: 1,
+  workers: 6,
+  timeout: 120000,
+  reporter: [
+    ['html', { open: 'never' }],
+    ['list'],
+    ['allure-playwright', { outputFolder: 'allure-results', detail: true, suites: true }],
+    ['./tests/e2e/src/reporter/slack-reporter'],
+  ],
+  use: {
+    testIdAttribute: 'data-test-id',       // ← NOT data-testid
+    trace: 'retain-on-failure',
+    screenshot: { mode: 'only-on-failure', fullPage: true },
+    video: 'retain-on-failure',
+    actionTimeout: 10000,
+    navigationTimeout: 60000,
+    permissions: ['clipboard-read', 'clipboard-write'],
+    headless: true,
+  },
+  projects: [
+    { name: 'setup', testDir: './tests/e2e/setup', testMatch: '*.setup.ts' },
+    ...locales.map(locale => ({ name: `Chromium-${locale}`, dependencies: ['setup'], use: { ...devices['Desktop Chrome'], baseURL: getBaseURL(locale), locale } })),
+    ...locales.map(locale => ({ name: `Firefox-${locale}`,  dependencies: ['setup'], use: { ...devices['Desktop Firefox'], baseURL: getBaseURL(locale), locale } })),
+  ],
+})
+```
+
+Key facts:
+- **`testIdAttribute` is `data-test-id`** – with the dash. Components must use this attribute, not `data-testid`
+- **Every locale except AR/RU** gets a Chromium-* and Firefox-* project (so ~38 projects for 19 locales × 2 browsers) – AR/RU have variant-specific baseURLs computed by `getBaseURL`
+- **`setup` project** runs `login.setup.ts` and saves storage state to disk. Every Chromium-/Firefox- project depends on it
+- **`fullyParallel: false`** – tests within a file run sequentially; files across workers still parallelize (workers: 6)
+- **`retries: 1`** – one automatic retry on failure; don't patch flakiness with more retries, fix the root cause
+- **Slack reporter** posts summaries when `SLACK=true` env is set (used by CI)
+
+## The Application Aggregator
+
+`tests/e2e/src/application/index.ts` exports an `Application` class that composes all page objects. The fixture injects an instance per test:
+
+```ts
+// tests/e2e/fixtures/index.ts
+export const test = base.extend<{ app: Application; api: ApiHelper }>({
+  app: async ({ page }, use) => { await use(new Application(page)) },
+  api: async ({ request }, use) => { await use(new ApiHelper(request)) },
+  orderPage: async ({ app }, use) => { await use(app.orderPage) },  // shortcut
+  // ...
+})
+```
+
+Specs consume via destructured fixtures:
+
+```ts
+import { test, expect } from '@e2e/fixtures'
+
+test.describe('Login', { tag: ['@smoke'] }, () => {
+  test('valid credentials reach cabinet', async ({ orderPage, page }) => {
+    await orderPage.login('user@example.com', 'password')
+    await orderPage.verifyUserIsLoggedIn()
+  })
+})
+```
+
+Path aliases used across tests: `@app`, `@e2e`, `@src`, `~~/shared/*` – defined in `tests/e2e/tsconfig.json`.
+
+## Page Object Convention
+
+```ts
+// tests/e2e/src/application/pages/LoginPage.ts
 import { expect, type Locator, type Page } from '@playwright/test'
 
 export class LoginPage {
@@ -38,82 +120,46 @@ export class LoginPage {
     this.submitButton = page.getByTestId('login-submit')
   }
 
-  async goto(locale = 'en') {
-    const prefix = locale === 'en' ? '' : `/${locale}`
-    await this.page.goto(`${prefix}/login`)
+  async goto(): Promise<void> {
+    await this.page.goto('/login')
   }
 
-  async login(email: string, password: string) {
+  async login(email: string, password: string): Promise<void> {
     await this.emailInput.fill(email)
     await this.passwordInput.fill(password)
     await this.submitButton.click()
   }
 
-  async expectAuthenticated() {
+  async verifyUserIsLoggedIn(): Promise<void> {
     await expect(this.page).toHaveURL(/\/cabinet/)
   }
 }
 ```
 
-## Spec Pattern
+ESLint on e2e code enforces `explicit-function-return-type` and `no-floating-promises` – always annotate returns and `await` every promise.
 
-```ts
-// tests/e2e/spec/login.spec.ts
-import { test, expect } from '@playwright/test'
-import { LoginPage } from '../src/pages/LoginPage'
-import { testUsers } from '../fixtures/users'
+## Locator Priority
 
-test.describe('Login', { tag: ['@smoke'] }, () => {
-  test('valid credentials reach cabinet', async ({ page }) => {
-    const login = new LoginPage(page)
-    await login.goto()
-    await login.login(testUsers.basic.email, testUsers.basic.password)
-    await login.expectAuthenticated()
-  })
+1. `page.getByTestId('...')` (resolves to `[data-test-id="..."]`)
+2. `page.getByRole('button', { name: /.../ })` for a11y-critical interactions
+3. `page.getByLabel(...)` for form fields with visible labels
 
-  test('invalid password shows error', async ({ page }) => {
-    const login = new LoginPage(page)
-    await login.goto()
-    await login.login(testUsers.basic.email, 'wrong-password')
-    await expect(page.getByTestId('login-error')).toBeVisible()
-  })
-})
-```
+Never use: generated CSS classes, XPath, or text matchers on localized strings.
 
-## Locator Rules
+## Setup Project & Storage State
 
-Priority order:
-1. `page.getByTestId('...')` – add `data-testid` to components when missing
-2. `page.getByRole('button', { name: /.../ })` – for accessibility-critical elements
-3. `page.getByLabel(...)` – for form fields with visible labels
+`login.setup.ts` logs in three canonical users (free, premium, new) and saves storage state to paths declared in `config.ts`:
+- Reuses state if file exists (`existsSync(statePath)`)
+- New-user flow creates the account via `api.createNewUser()`, reads the magic-link password from email via `MailService`
+- Specs opt into a role via `test.use({ storageState: config.freeUserStatePathEn })`
 
-Never use:
-- CSS selectors with generated class names (`.css-a1b2c3`)
-- XPath
-- `locator('text=English string')` – breaks per-locale
-
-## Auth Reuse
-
-`tests/e2e/setup/auth.setup.ts` logs in and saves `storageState` to a file per role. Specs declare a dependency:
-
-```ts
-test.use({ storageState: 'tests/e2e/.auth/basic-user.json' })
-```
-
-Never log in inside every test – slow and fragile.
-
-## Locale Coverage
-
-- Default project `Chromium-en` – happy path
-- `Chromium-ar` / `Firefox-ar` – RTL regression (mirrored layout, punctuation)
-- `Chromium-ru` – Cyrillic + long-word wrapping
-- Payment and Promo flows are locked to specific projects (see `.gitlab-ci.yml`)
+Never log in inside a spec; use the saved state.
 
 ## Tags
 
 ```ts
-test('...', { tag: ['@smoke'] }, async ({ page }) => { /* ... */ })
-test('...', { tag: ['@payment', '@smoke'] }, async ({ page }) => { /* ... */ })
+test('...', { tag: ['@smoke'] }, async () => { /* ... */ })
+test('...', { tag: ['@payment', '@smoke'] }, async () => { /* ... */ })
 ```
 
 Filter at runtime:
@@ -122,23 +168,33 @@ bunx playwright test --grep @smoke
 bunx playwright test --grep "@smoke|@payment"
 ```
 
-## Allure Reporting
+CI job-to-tag map (see `.gitlab-ci.yml`):
+- `test:smoke:*:ci` → `--grep @smoke`
+- `test:regression:*:ci` → no grep (full regression)
+- `test:payment:chromium:ci` → `--project=Chromium-ru --grep @payment`
+- `test:promo:chromium:ci` → `--project=Chromium-en --grep @promo`
 
-- Already configured via `allure-playwright`
-- Allure results in `allure-results/` are cleared on every `bun run test`
-- View: `bun run report` (generates `allure-report/` and opens it)
-- CI uploads to Allure TestOps via `allurectl` – see `.gitlab-ci.yml` DEV/PROD tests jobs
+## Reporters
 
-## Waiting
+- **html** – static report at `playwright-report/`
+- **list** – live console output
+- **allure-playwright** – `allure-results/` → `bun run report` to view
+- **slack-reporter** (custom) – posts summary to Slack when `SLACK=true` env is set
 
-- Use `expect(locator).toBeVisible({ timeout: 10_000 })` – auto-waits
-- Never `page.waitForTimeout(...)` – flaky
-- For network: `page.waitForResponse(resp => resp.url().includes('/api/order'))`
-- For Pinia state: check DOM evidence of the state change, not the store itself
+Never edit `slack-reporter` without understanding its Slack channel config – it lives in masked CI variables.
+
+## Waiting & Assertions
+
+- `expect(locator).toBeVisible({ timeout: 10_000 })` – auto-waits
+- `expect.poll(async () => ...)` for non-DOM state
+- `page.waitForResponse(resp => resp.url().includes('/api/order'))` for network
+- **Never** `page.waitForTimeout(ms)` – flaky; fix with proper `expect` polling
 
 ## Anti-Patterns
-- Shared mutable state across tests
-- Tests that depend on each other's run order
-- Asserting on locale-specific strings (`expect(page).toContainText('Log in')`) – use testids
-- Hitting production endpoints from CI without explicit opt-in (the prod env-file CI variable must be deliberately selected)
-- Page objects with business logic – they expose interactions, not behavior
+- Tests depending on another test's run order (within a file or across files)
+- Locator based on English text (`page.getByText('Log in')`) – breaks for every other locale
+- Skipping storage state, logging in manually in each test
+- Hitting prod in CI without explicit approval (the prod env-file CI variable must be deliberately selected)
+- Adding `--retries=3` to hide flakiness
+- Leaving `test.only` / `test.describe.only` – `no-only-tests` ESLint rule catches it, but CI won't
+- Page objects that carry business logic – they expose interactions, not behavior

@@ -18,20 +18,26 @@ user-invocable: false
 - **Prettier 3** – `bun run lint:prettier`
 - Fix all auto-fixable issues – `bun run lintfix`
 - TypeScript strict – `bun run type-check` before pushing
-- Husky runs lint-staged on commit
+- Husky pre-commit runs `bun run type-check && bun run lintfix && git add .` – commits that fail type-check or lint don't land. Don't bypass with `--no-verify`
+- Strict TS-ESLint rules are active: `explicit-function-return-type`, `explicit-module-boundary-types`, `prefer-nullish-coalescing`, `prefer-optional-chain`, `no-non-null-assertion`, `prefer-readonly`, `member-ordering`, `eqeqeq: always`, `no-implicit-coercion`. See `vue-components` skill for the full list
+- Vue block order enforced: `<script>` → `<template>` → `<style>`
+- `no-explicit-any` is **off in app code**, **on in `tests/e2e/**`** – never introduce `any` in e2e
 
 ## Code Review Checklist
 - [ ] `bun run lint` clean
 - [ ] `bun run type-check` clean
 - [ ] `bun run test:unit` passes
 - [ ] Playwright smoke passes locally for affected flow (if UI change)
-- [ ] No `any`, no disabled rules without a why-comment
+- [ ] No `any` in `tests/e2e/**`; no disabled rules without a why-comment
 - [ ] No hardcoded copy in templates – all strings in locale files
 - [ ] New translation keys added for all 21 locales (en, ar, cs, de, es, fa, fr, id, it, ja, ko, nl, ph, pl, pt, ro, ru, sv, th, tr, ua)
 - [ ] RTL safe (logical CSS properties, no hardcoded LTR assumptions)
 - [ ] No hardcoded credentials, IPs, or internal hostnames
-- [ ] No raw `$fetch` in components – API modules used
+- [ ] No raw `$fetch` in components – always via `$api.<domain>` (see `api-client` skill)
+- [ ] `{ response, error }` tuple branches both handled where API is called
+- [ ] Interactive elements have `data-test-id` (not `data-testid`)
 - [ ] `v-html` only with `DOMPurify.sanitize()`
+- [ ] Per-variant values live in `services/config/*` resolvers, not inline in components
 - [ ] ADR added for architectural changes
 
 ## Architecture Decision Records (ADR)

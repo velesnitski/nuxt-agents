@@ -1,6 +1,6 @@
 ---
 name: testing-strategy
-description: Vitest + Playwright testing conventions – unit vs e2e, structure, tools, coverage
+description: Vitest (environment: nuxt) + Playwright testing conventions – unit vs e2e, structure, tools
 user-invocable: false
 ---
 
@@ -10,120 +10,150 @@ user-invocable: false
 ```
 tests/
   unit/
-    setup.ts                       -- Vitest global setup (happy-dom, i18n stub, Pinia)
-    components/                    -- component tests mirroring app/components/
+    setup.ts                       -- global mocks: NuxtLinkLocale, NuxtImg, v-click-outside, ResizeObserver
+    components/
+      partials/                    -- component tests for partials
+      ui/                          -- component tests for UI primitives
     utils/                         -- pure util tests
   e2e/
-    config/                        -- Playwright config fragments
-    fixtures/                      -- test data, page objects, auth sessions
-    setup/                         -- auth.setup.ts, global-setup.ts
-    spec/                          -- specs, one file per feature/flow
-    src/                           -- page objects and helpers
+    config/                        -- Playwright config + test-data constants
+    fixtures/
+      index.ts                     -- typed test fixtures (test = base.extend<...>)
+    setup/
+      login.setup.ts               -- logs in free/premium/new users, saves storage state
+    spec/                          -- *.spec.ts (one per feature)
+    src/
+      api/                         -- helpers that call real API (account creation, mail fetch)
+      application/                 -- Application aggregator (orderPage, cabinetPage, ...)
+      data/                        -- email subjects, expected strings per locale
+      enums/                       -- test-only enums
+      helpers/                     -- FakerHelper, cloneState, etc.
+      models/                      -- domain types shared with tests
+      reporter/                    -- custom reporters (slack-reporter)
+      services/                    -- MailService (reads magic-link emails)
+      types/
     tsconfig.json
 ```
 
-## Unit (Vitest + happy-dom + @vue/test-utils)
+## Unit – Vitest with `environment: 'nuxt'`
 
-**What to unit-test:**
-- Pure utils (`app/utils/*`, `shared/*`)
-- Composables (`app/composables/*`) – mount a minimal host component
-- Components with non-trivial logic (computed branches, emit conditions, prop-driven visibility)
-- Pinia stores (action effects, computed outcomes)
-- Form validation schemas (Zod)
+The project uses `@nuxt/test-utils/config` + `defineVitestConfig`. Tests run inside a **real Nuxt context** (Pinia, router, i18n, runtime config available), not plain happy-dom. The implication: you can call Nuxt composables in tests, but you must also mock project-specific globals that aren't part of Nuxt core.
 
-**What NOT to unit-test:**
-- Nuxt internals (routing, middleware) – covered by e2e
-- Simple display-only components (static markup)
-- Framework integrations (PrimeVue renders its own tree)
+```ts
+// vitest.config.ts (reference – do not edit without ADR)
+import { defineVitestConfig } from '@nuxt/test-utils/config'
+export default defineVitestConfig({
+  test: {
+    include: ['/tests/unit//*.{test,spec}.?(c|m)[jt]s?(x)'],
+    environment: 'nuxt',
+    setupFiles: ['./tests/unit/setup.ts'],
+    coverage: { provider: 'v8', reporter: ['text','html','json','cobertura'], /* ... */ },
+  },
+})
+```
 
-**Example:**
+### What `tests/unit/setup.ts` provides
+
+- `v-click-outside` directive stubbed (`mounted: vi.fn()`, `unmounted: vi.fn()`) – do not register again per test
+- `#components` mocked to export a minimal `NuxtLinkLocale`
+- Exported stubs you compose into `global.stubs`:
+  - `MockButton`, `MockInput`, `MockBaseModal`, `MockNuxtImg`, `MockNuxtLink`
+- `ResizeObserverMock` stubbed onto `globalThis` with `.lastInstance` and `.trigger(entries)` for size-observer-driven components
+- `afterEach` clears all mocks and resets `ResizeObserverMock.lastInstance`
+
+### Mounting a Component
+
 ```ts
 import { mount } from '@vue/test-utils'
 import { createTestingPinia } from '@pinia/testing'
-import { describe, it, expect } from 'vitest'
-import OrderCard from '@/components/pages/order/OrderCard.vue'
+import { describe, it, expect, vi } from 'vitest'
+import { MockButton, MockInput } from '../setup'
+import LoginForm from '@/components/partials/LoginForm.vue'
 
-describe('OrderCard', () => {
-  it('emits submit with order id when button clicked', async () => {
-    const wrapper = mount(OrderCard, {
-      props: { order: { id: 'ord-1', total: 100 } },
+describe('LoginForm', () => {
+  it('emits submit with credentials', async () => {
+    const wrapper = mount(LoginForm, {
       global: {
         plugins: [createTestingPinia({ createSpy: vi.fn })],
+        stubs: { Button: MockButton, Input: MockInput },
         mocks: { $t: (key: string) => key },
       },
     })
-    await wrapper.find('button').trigger('click')
-    expect(wrapper.emitted('submit')).toEqual([['ord-1']])
+    await wrapper.find('[data-test-id="login-email"]').setValue('a@b.c')
+    await wrapper.find('[data-test-id="login-password"]').setValue('password123')
+    await wrapper.find('[data-test-id="login-submit"]').trigger('submit')
+    expect(wrapper.emitted('submit')?.[0]).toEqual([{ email: 'a@b.c', password: 'password123' }])
   })
 })
 ```
 
-**Running:**
+For components that use `useAsyncData`/`await`-in-setup, use `mountSuspended` from `@nuxt/test-utils/runtime` instead of `mount`.
+
+### What to Unit-Test
+- Pure utils (`app/utils/*`, `shared/*`)
+- Composables (`app/composables/*`) – mount a host component that calls the composable
+- Components with logic: computed branches, emit conditions, conditional rendering
+- Pinia stores (setup-syntax): mount with `createTestingPinia`, assert state after actions
+- Zod schemas used in vee-validate (`.parse(valid)` / `.safeParse(invalid)` → error shape)
+
+### What NOT to Unit-Test
+- Global middleware – covered by e2e
+- Resolver singletons (`appVersion`, `appRedirectsResolver`) unless the branching logic itself changes
+- Nuxt internals (routing, `<NuxtLink>`, `useRuntimeConfig`)
+- PrimeVue rendering (assert prop wiring / event handling instead)
+
+### Running Vitest
+
 ```bash
-bun run test:unit                              # full suite (watch=false)
-bunx vitest run tests/unit/components/X.spec.ts
-bunx vitest                                    # watch mode (dev)
-bun run test:coverage                          # v8 coverage → tests/unit/coverage/
+bun run test:unit                                 # full suite (watch=false)
+bunx vitest run tests/unit/components/...spec.ts  # single file
+bunx vitest                                       # watch mode
+bun run test:coverage                             # v8 coverage → tests/unit/coverage/
 ```
 
-## E2E (Playwright + Allure)
+## E2E – Playwright
 
-**What to e2e-test:**
-- Every happy-path user flow (sign-up → cabinet, login → order → payment)
-- Auth gates (unauthenticated redirect, session expiry)
-- Payment flows (tagged `@payment`, Chromium-ru project in CI)
-- Promo flows (tagged `@promo`, Chromium-en project in CI)
-- RTL rendering for at least one flow per feature (ar / fa projects)
-- Text-expansion risk in de / ru on dense screens
+See the `playwright-e2e` skill for conventions. Commands:
 
-**Tag Conventions:**
-- `@smoke` – must-pass on every MR, subset of regression
-- `@regression` – full flow coverage
-- `@payment` / `@promo` – flow-specific
-- No tag → regression-only
-
-**Project matrix** (see `playwright.config.ts`):
-- Chromium / Firefox × en / ru / ar (minimum)
-- RU-only / NL (debug) variants available for targeted runs
-
-**Running:**
 ```bash
-bunx playwright test                           # all
+# Full run (clears allure-results first)
+bun run test
+
+# Targeted
 bunx playwright test tests/e2e/spec/login.spec.ts
 bunx playwright test --project=Chromium-en --grep @smoke
-bunx playwright test --debug                  # headed with inspector
-bun run debug                                  # Chromium-nl headed shortcut
 
-# Replicate CI invocations locally:
+# CI equivalents (match .gitlab-ci.yml jobs)
 TEST_SUITE=Smoke bun run test --project=Chromium-en --grep @smoke
 TEST_SUITE=Regression SLACK=false bun run test --grep Chromium
 
-# Allure report
-rm -rf allure-results && bunx playwright test
-bun run report                                 # generates and opens HTML report
-```
+# Debug
+bun run debug              # Chromium-nl headed shortcut
+bunx playwright test --debug
 
-See the `playwright-e2e` skill for page object conventions and fixture patterns.
+# Reports
+bun run report             # generate + open Allure HTML
+```
 
 ## Coverage
 
-- Vitest runs `@vitest/coverage-v8`
-- Cobertura XML is uploaded to GitLab for MRs to `main`/`dev` via `test-coverage` CI job
-- No hard coverage threshold enforced – aim for meaningful coverage on new logic, not vanity %
+`@vitest/coverage-v8`, cobertura XML uploaded to GitLab on MRs to `main`/`dev` (see `.gitlab-ci.yml` → `test-coverage` job). No hard threshold – prioritize meaningful coverage on new logic.
 
-## Type Check & Lint (quality gates)
+## Quality Gates
 
-```bash
-bun run type-check    # vue-tsc --noEmit
-bun run lint          # eslint + prettier
+The pre-commit hook (`.husky/pre-commit`) runs:
+```
+bun run type-check
+bun run lintfix
+git add .
 ```
 
-Both must pass before pushing. `test-coverage` + `unit-tests` are the CI gates on MRs.
+So type-check + lint is enforced locally. CI adds `test-coverage` on MRs. Playwright smoke/regression are manual CI jobs after approved MRs land.
 
 ## Anti-Patterns
-- Snapshot-testing full component trees – brittle, assert specific text / attrs instead
-- Hitting the real API from unit tests – mock `api/*` modules with `vi.mock`
-- Playwright specs that depend on each other's order – each test must be independent
-- `page.waitForTimeout(…)` – use `expect(locator).toBeVisible()` etc.
-- Skipping `auth.setup.ts` – reuse the saved storage state rather than logging in every test
-- Testing i18n by asserting English strings – assert translation keys or data-testid instead
+- Snapshot-testing full component trees – brittle, assert specific attrs/text
+- Hitting the real API in unit tests – mock `~~/api/<domain>` with `vi.mock`
+- Asserting on localized English strings – use `data-test-id` or stub `$t` to return keys
+- Skipping `login.setup.ts` and logging in inside every spec – slow and flaky
+- Assuming happy-dom – the env is `'nuxt'` with Nuxt-aware test utils; don't add happy-dom-specific polyfills
+- Re-registering directives/components already stubbed globally in `setup.ts`

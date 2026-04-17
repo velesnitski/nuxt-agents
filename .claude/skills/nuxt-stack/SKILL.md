@@ -102,8 +102,46 @@ Three build variants (`MAIN` / `RU` / `AR`) are selected by the `VERSION` build 
 
 ## Patterns
 - **Feature-sliced** by concern: `pages/` orchestrates, `components/pages/` holds page-scoped pieces, `ui/` is reusable primitives
-- **API client** – `api/fetch-instance.ts` wraps `$fetch`; domain modules (`api/auth/`, `api/order/`, …) expose typed functions
-- **Stores** are thin – hold state + actions that call API modules; no fetch inside components
+- **API client** is a factory chain: `fetchInstance` → `apiClient` → per-domain modules (`auth`, `user`, `order`, `service`, `affiliate`, `configuration`). Injected as `$api` via `plugins/api-factory.ts`. All calls return `{ response, error }` tuples (no throw). See `api-client` skill for details
+- **Multi-variant build**: three production builds (`MAIN`/`RU`/`AR`) selected by `NUXT_VERSION`; per-variant config lives under `services/config/*` singletons. See `multi-variant-build` skill
+- **Stores** are thin – hold state + actions that call `$api.<domain>`; no fetch inside components
 - **Composables** encapsulate cross-cutting concerns (toasts, domain detection, cookies, currency, window size) – prefer over utility files when Vue reactivity is involved
 - **Form validation** – Zod schema + `useForm` from vee-validate; never validate inline in templates
 - **Routing** – always `localePath()` for internal navigation; never hardcode `/en/...`
+
+## Global Middleware (`app/middleware/*.global.ts`)
+
+All run on every navigation, client-only (SPA). Order matters – they run in alphabetical order by filename:
+
+| File | Responsibility |
+|---|---|
+| `affiliate.global.ts` | Captures affiliate query params into store/cookie |
+| `auth.global.ts` | Restores session from `localStorage`; redirects from auth routes when logged in; redirects to login when `to.meta.authRequired` and no session |
+| `query.global.ts` | Normalizes query params (promo, utm, …) |
+| `trailing-slash.global.ts` | Enforces trailing-slash policy (matches `i18n.trailingSlash: true`) |
+
+Route metadata used:
+- `to.meta.authRequired: true` – auth guard will redirect to `RoutesEnum.LOGIN` if no session
+
+## Plugins (`app/plugins/*.ts`)
+
+| File | Purpose |
+|---|---|
+| `api-factory.ts` | Builds `$api` with headers (x-website, x-locale, Authorization) and wires every domain module |
+| `analytics.client.ts` | Bootstraps analytics trackers selected by `analyticsResolver` |
+| `polyfills.client.ts` | Loads `extraPolyfills.js` when `globalThis` is missing (old browsers) |
+| `primevue.client.ts` | Registers PrimeVue global config |
+| `query.client.ts` | Client-side query param handling helpers |
+| `v-click-outside.ts` | Registers the `v-click-outside` directive |
+| `zendesk.client.ts` | Zendesk widget bootstrap |
+
+`.client.ts` suffix means browser-only. Never add SSR-only logic to these – `ssr: false` in `nuxt.config.ts`.
+
+## Key Enums
+
+- `LocalesEnum` (`shared/enums`) – all 21 locale codes; used by i18n config + Playwright
+- `RoutesEnum` – canonical route paths; use instead of string literals
+- `ApiRoutesEnum` – API endpoints; used in `api/<domain>/index.ts`
+- `ApiMethodsEnum` – HTTP verbs
+- `StorageKeysEnum` – localStorage keys (auth token, promo, etc.)
+- `EnvironmentVersionsEnum` – MAIN / RU / AR

@@ -2,7 +2,11 @@
 
 A multi-agent system for [Claude Code](https://docs.anthropic.com/en/docs/claude-code) that simulates a Nuxt 4 / Vue 3 frontend team: frontend developer, i18n specialist, QA, and Ops.
 
-Drop this configuration into a Nuxt project and Claude Code will route tasks to the right specialist agent automatically.
+## Scope
+
+**This is a project-specific configuration, not a generic template.** The skills encode real patterns from a specific Nuxt 4 codebase – API factory with `{response, error}` tuples, three-variant build via config resolvers, Vitest `environment: 'nuxt'`, `data-test-id` Playwright attribute, a specific strict ESLint rule set, 21 locales, etc. See [ADR 003](docs/adr/003-project-specific-not-generic.md) for the reasoning.
+
+Adopting it for a different Nuxt project will require substantive edits to most skills, not just one or two config values. Use it as a starting point, not a drop-in.
 
 ## Agents
 
@@ -103,12 +107,14 @@ All three end up in the same place – the Router classifies and chains the righ
 
 | Skill | Used By | Purpose |
 |-------|---------|---------|
-| `work-conventions` | All agents | Git, ESLint/Prettier, ADR, sensitive data scan |
-| `nuxt-stack` | Frontend Dev | Nuxt 4 / Vue 3 / TS structure, modules, scripts, runtime config |
-| `vue-components` | Frontend Dev | Component structure, props/emits, SCSS, RTL, PrimeVue, forms |
+| `work-conventions` | All agents | Git, husky pre-commit, strict ESLint rules, ADR, sensitive data scan |
+| `nuxt-stack` | Frontend Dev | Nuxt 4 / Vue 3 / TS structure, modules, global middleware + plugin inventory, enums |
+| `vue-components` | Frontend Dev | SFC block order, strict TS-ESLint rules, PrimeVue, SCSS/RTL, forms, `data-test-id` |
 | `pinia-state` | Frontend Dev | Setup stores, actions, cross-store access, testing |
-| `testing-strategy` | Frontend Dev, QA | Vitest + Playwright scope, coverage, quality gates |
-| `playwright-e2e` | QA | Page objects, fixtures, auth reuse, tags, locators |
+| `api-client` | Frontend Dev | `fetchInstance` + `apiClient` + per-domain modules + `{response,error}` tuple pattern |
+| `multi-variant-build` | Frontend Dev, Ops | Three-variant build (main/ru/ar) via `NUXT_VERSION` + resolver singletons |
+| `testing-strategy` | Frontend Dev, QA | Vitest `environment: 'nuxt'`, `mountSuspended`, real `tests/unit/setup.ts` mocks |
+| `playwright-e2e` | QA | `data-test-id` attribute, Application aggregator, setup project, locale×browser matrix, reporters |
 | `i18n-workflow` | i18n | Key parity, placeholders, plurals, RTL, routing |
 | `docker-workflow` | Ops | Dockerfiles, GitLab CI, container registry, multi-variant builds |
 | `adr-documentation` | All agents | When and how to write ADRs |
@@ -178,14 +184,18 @@ user-invocable: false
 
 Reference it in the agent's `skills:` frontmatter.
 
-### Adapting for other Vue/Nuxt projects
+### Using this as a starting point for your own Nuxt project
 
-The agent definitions are framework-agnostic enough for Nuxt 3 or Vue 3 + Vite SPAs. To adapt:
+The config is tightly coupled to a specific project (see [ADR 003](docs/adr/003-project-specific-not-generic.md)). Expect to edit substantially:
 
-1. Replace `skills/nuxt-stack/SKILL.md` with your runtime details
-2. Adjust `skills/docker-workflow/SKILL.md` for your CI/CD
-3. Trim `skills/i18n-workflow/SKILL.md` if you have fewer locales (or drop the `i18n` agent if single-locale)
-4. Swap `skills/testing-strategy/SKILL.md` if you use Jest/Cypress instead of Vitest/Playwright
+1. Rewrite `skills/nuxt-stack/SKILL.md` – your modules, middleware, plugins, enums, runtime-config keys will differ
+2. Rewrite `skills/api-client/SKILL.md` if your HTTP layer doesn't use a factory + tuple pattern
+3. Rewrite or remove `skills/multi-variant-build/SKILL.md` – most projects don't ship three variants from one source tree
+4. Recalibrate `skills/testing-strategy/SKILL.md` for your Vitest environment (happy-dom? jsdom? nuxt?) and your actual `setup.ts` contents
+5. Recalibrate `skills/playwright-e2e/SKILL.md` for your `testIdAttribute`, project matrix, and page-object layout
+6. Recalibrate `skills/vue-components/SKILL.md` to match your ESLint rule set
+7. Trim `skills/i18n-workflow/SKILL.md` if you have fewer locales, or drop the `i18n` agent entirely for single-locale apps
+8. Adjust `skills/docker-workflow/SKILL.md` for your CI/CD platform and image naming
 
 ## Requirements
 
